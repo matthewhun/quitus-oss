@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -93,3 +93,26 @@ test('keeps unreadable receipts for manual review', async (t) => {
   assert.equal(result.extracted.text, '');
   assert.equal(result.checks.find(({ label }) => label === 'Receipt readability').status, 'flag');
 });
+
+for (const [filename, mime, data] of [
+  ['truncated.pdf', 'application/pdf', Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Catalog')],
+  ['truncated.jpg', 'image/jpeg', Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])],
+  ['truncated.png', 'image/png', Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex')],
+]) {
+  test(`retains ${filename} byte-for-byte for manual review`, async (t) => {
+    const directory = await useReceiptDirectory(t);
+    const receipt = await saveReceipt({ directory, filename, data });
+    assert.equal(receipt.mime, mime);
+    const result = await reviewReceipt({ directory, receipt, claim, policy });
+    assert.equal(result.recommendation, 'needs_review');
+    assert.equal(result.extracted.text, '');
+    assert.equal(result.checks.find(({ label }) => label === 'Receipt readability').status, 'flag');
+    assert.deepEqual(await readFile(join(directory, receipt.storedName)), data);
+  });
+
+  test(`rejects an incomplete signature for ${filename} without storing it`, async (t) => {
+    const directory = await useReceiptDirectory(t);
+    await assert.rejects(saveReceipt({ directory, filename, data: data.subarray(0, 2) }), { status: 415 });
+    assert.deepEqual(await readdir(directory), []);
+  });
+}
